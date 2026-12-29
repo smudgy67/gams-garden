@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#557A5E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<title>gam&rsquo;s garden</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #F4F6F0; color: #26302A; font: 19px/1.45 Nunito, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 24px; }
+  main { width: 100%; max-width: 380px; text-align: center; }
+  .icon { width: 112px; height: 112px; border-radius: 28px; display: block; margin: 0 auto 18px; box-shadow: 0 8px 24px rgba(0,0,0,.15); }
+  h1 { font: 400 2.6rem/1.1 "Playfair Display", Georgia, serif; color: #557A5E; margin: 0 0 4px; }
+  .by { color: #5F6C62; margin: 0 0 22px; font-size: .95rem; }
+  p { margin: 0 0 18px; }
+  input { width: 100%; font: inherit; font-size: 1.2rem; padding: 16px; border-radius: 18px; border: 2px solid #557A5E; background: #fff; color: #26302A; text-align: center; }
+  button { margin-top: 14px; width: 100%; font: 800 1.2rem Nunito, system-ui, sans-serif; min-height: 62px; border-radius: 999px; border: 0; background: #557A5E; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .6; }
+  .msg { min-height: 1.5em; margin-top: 14px; color: #A4485A; }
+  .small { color: #5F6C62; font-size: .9rem; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <img class="icon" src="icon-192.png" alt="">
+  <h1>gam&rsquo;s garden</h1>
+  <div class="by">made by smudgenet</div>
+  <p id="lead">this garden is just for the family. type the password you were given.</p>
+  <form id="f" autocomplete="off">
+    <input id="pw" type="text" inputmode="text" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="password" aria-label="password">
+    <button id="go" type="submit">open my garden</button>
+  </form>
+  <div class="msg" id="msg" role="status"></div>
+  <div class="small">once it opens, it stays unlocked on this phone.</div>
+</main>
+<script>
+(() => {
+  const VER = '5cf501d3b0b6', SALT = 'QThm6X6JUlA4t2QcqPNNkg==', ITER = 1000000, CACHE = 'gg-' + VER;
+  const $ = id => document.getElementById(id), msg = t => { $('msg').textContent = t; };
+  const app = () => location.replace('app/index.html' + location.hash);
+  const norm = s => s.trim().toLowerCase().replace(/[\s\-_.,]+/g, ' ');
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  if (!('serviceWorker' in navigator) || !window.crypto || !crypto.subtle || !window.caches) {
+    $('lead').textContent = 'this browser can\u2019t open the page. try chrome or samsung internet.'; $('f').hidden = true; return;
+  }
+  /* the unlock key is kept on this device (it can't be read back out), so a new version opens without the password */
+  const idb = (mode, fn) => new Promise((ok, no) => {
+    const r = indexedDB.open('gg-lock', 1); r.onupgradeneeded = () => r.result.createObjectStore('k');
+    r.onerror = () => no(r.error); r.onsuccess = () => { const tx = r.result.transaction('k', mode), q = fn(tx.objectStore('k')); tx.oncomplete = () => ok(q && q.result); tx.onerror = () => no(tx.error); };
+  });
+  const getKey = () => idb('readonly', s => s.get('key')).catch(() => null);
+  const putKey = k => idb('readwrite', s => s.put(k, 'key')).catch(() => null);
+  const derive = async pw => {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(norm(pw)), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(SALT), iterations: ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  };
+  let data = null;
+  const fetchData = async () => data || (data = new Uint8Array(await (await fetch('data.bin?v=' + VER, { cache: 'no-cache' })).arrayBuffer()));
+  const unlock = async key => {
+    const bin = await fetchData();
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bin.subarray(0, 12) }, key, bin.subarray(12)));
+    const hl = new DataView(plain.buffer).getUint32(0, true), list = JSON.parse(new TextDecoder().decode(plain.subarray(4, 4 + hl))), at = 4 + hl;
+    const cache = await caches.open(CACHE), base = new URL('app/', location.href).href;
+    await Promise.all(list.map(f => cache.put(base + f.p, new Response(plain.slice(at + f.o, at + f.o + f.l), { headers: { 'Content-Type': f.t } }))));
+    for (const k of await caches.keys()) if (k.startsWith('gg-') && k !== CACHE) await caches.delete(k);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  };
+  const ready = navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready);
+  (async () => {
+    await ready;
+    if (await caches.has(CACHE)) return app();
+    const k = await getKey();
+    if (k) { msg('opening\u2026'); try { await unlock(k); return app(); } catch (e) { msg(''); } }
+    $('pw').focus();
+  })();
+  $('f').onsubmit = async e => {
+    e.preventDefault(); const pw = $('pw').value; if (!norm(pw)) return;
+    $('go').disabled = true; msg('checking\u2026');
+    try {
+      const key = await derive(pw); await ready;
+      try { await unlock(key); } catch (err) { if (err && err.name === 'OperationError') { msg('that password didn\u2019t work. check the words and try again.'); $('go').disabled = false; return; } throw err; }
+      await putKey(key); msg('opening\u2026'); app();
+    } catch (err) { msg('something went wrong: ' + (err && err.message || err)); $('go').disabled = false; }
+  };
+})();
+</script>
+</body>
+</html>
