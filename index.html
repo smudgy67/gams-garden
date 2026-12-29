@@ -68,7 +68,10 @@
   const open = (key, bin) => crypto.subtle.decrypt({ name: 'AES-GCM', iv: bin.subarray(0, 12) }, key, bin.subarray(12));
   /* checks the password with the small file list, then unpacks the app itself. photos, songs and the intro are unpacked as they're shown */
   const unlock = async key => {
-    const list = JSON.parse(new TextDecoder().decode(await open(key, await grab('files/m.bin', 60))));
+    const mb = await grab('files/m.bin', 60);
+    let raw; try { raw = await open(key, mb); } catch (e) { const w = new Error('wrong'); w.wrong = 1; throw w; }
+    const list = JSON.parse(new TextDecoder().decode(raw));
+    if (list.v !== VER) throw new Error('the garden is updating. wait a minute, then try again.');
     const cache = await caches.open(CACHE), base = new URL('app/', location.href).href, core = list.f.filter(f => f.c);
     for (let i = 0; i < core.length; i++) {
       msg('getting your garden ready\u2026 ' + Math.round(i / core.length * 100) + '%');
@@ -79,9 +82,14 @@
     for (const k of await caches.keys()) if (k.startsWith('gg-') && k !== CACHE) await caches.delete(k);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   };
+  /* github keeps an old copy of this page for a few minutes after an update. if this copy is out of date, load the new one */
+  const fresh = fetch('v.txt?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : VER).then(v => {
+    v = v.trim(); if (v && v !== VER && !location.search.includes('u=' + v)) { location.replace('./?u=' + v + location.hash); return false; } return true;
+  }).catch(() => true);
   const withTime = (p, secs, t) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(t)), secs * 1000))]);
   const ready = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { r.update().catch(() => {}); return navigator.serviceWorker.ready; });
   (async () => {
+    if (!await fresh) return;
     try { await withTime(ready, 20, 'x'); } catch (e) { fail('the garden couldn\u2019t start. close the page and open it again.'); return; }
     const list = await get('list');
     if (list && list.v === VER && await caches.has(CACHE)) return app();
@@ -90,12 +98,12 @@
     $('pw').focus();
   })();
   $('f').onsubmit = async e => {
-    e.preventDefault(); const pw = $('pw').value; if (!norm(pw)) return;
+    e.preventDefault(); if (!await fresh) return; const pw = $('pw').value; if (!norm(pw)) return;
     $('go').disabled = true; msg('checking the password\u2026');
     try {
       const key = await derive(pw);
       await withTime(ready, 20, 'the garden couldn\u2019t start. close the page and open it again.');
-      try { await unlock(key); } catch (err) { if (err && err.name === 'OperationError') { fail('that password didn\u2019t work. check it and try again.'); return; } throw err; }
+      try { await unlock(key); } catch (err) { if (err && err.wrong) { fail('that password didn\u2019t work. check it and try again.'); return; } throw err; }
       await put('key', key); msg('opening\u2026'); app();
     } catch (err) { fail((err && err.message) || 'something went wrong. try again.'); }
   };
