@@ -39,52 +39,65 @@
 </main>
 <script>
 (() => {
-  const VER = '5cf501d3b0b6', SALT = 'QThm6X6JUlA4t2QcqPNNkg==', ITER = 1000000, CACHE = 'gg-' + VER;
+  const VER = '9dbf35de646d', SALT = 'QThm6X6JUlA4t2QcqPNNkg==', ITER = 1000000, CACHE = 'gg-' + VER;
   const $ = id => document.getElementById(id), msg = t => { $('msg').textContent = t; };
   const app = () => location.replace('app/index.html' + location.hash);
   const norm = s => s.trim().toLowerCase().replace(/[\s\-_.,]+/g, ' ');
   const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-  if (!('serviceWorker' in navigator) || !window.crypto || !crypto.subtle || !window.caches) {
-    $('lead').textContent = 'this browser can\u2019t open the page. try chrome or samsung internet.'; $('f').hidden = true; return;
+  const fail = t => { msg(t); $('go').disabled = false; $('go').textContent = 'try again'; };
+  if (!('serviceWorker' in navigator) || !window.crypto || !crypto.subtle || !window.caches || !window.indexedDB) {
+    $('lead').textContent = 'this browser can\u2019t open the garden. try chrome or samsung internet.'; $('f').hidden = true; return;
   }
-  /* the unlock key is kept on this device (it can't be read back out), so a new version opens without the password */
+  /* the unlock key is kept on this phone (it can't be read back out), so a new version opens without the password */
   const idb = (mode, fn) => new Promise((ok, no) => {
     const r = indexedDB.open('gg-lock', 1); r.onupgradeneeded = () => r.result.createObjectStore('k');
     r.onerror = () => no(r.error); r.onsuccess = () => { const tx = r.result.transaction('k', mode), q = fn(tx.objectStore('k')); tx.oncomplete = () => ok(q && q.result); tx.onerror = () => no(tx.error); };
   });
-  const getKey = () => idb('readonly', s => s.get('key')).catch(() => null);
-  const putKey = k => idb('readwrite', s => s.put(k, 'key')).catch(() => null);
+  const get = k => idb('readonly', s => s.get(k)).catch(() => null);
+  const put = (k, v) => idb('readwrite', s => s.put(v, k));
   const derive = async pw => {
     const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(norm(pw)), 'PBKDF2', false, ['deriveKey']);
     return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(SALT), iterations: ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
   };
-  let data = null;
-  const fetchData = async () => data || (data = new Uint8Array(await (await fetch('data.bin?v=' + VER, { cache: 'no-cache' })).arrayBuffer()));
+  const grab = async (path, secs) => {
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), secs * 1000);
+    try { const r = await fetch(path + '?v=' + VER, { cache: 'no-cache', signal: ac.signal }); if (!r.ok) throw new Error('the garden files aren\u2019t there yet (' + r.status + '). try again in a few minutes.'); return new Uint8Array(await r.arrayBuffer()); }
+    catch (e) { if (e.name === 'AbortError') throw new Error('the connection is very slow. try again on wifi.'); throw e; }
+    finally { clearTimeout(t); }
+  };
+  const open = (key, bin) => crypto.subtle.decrypt({ name: 'AES-GCM', iv: bin.subarray(0, 12) }, key, bin.subarray(12));
+  /* checks the password with the small file list, then unpacks the app itself. photos, songs and the intro are unpacked as they're shown */
   const unlock = async key => {
-    const bin = await fetchData();
-    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bin.subarray(0, 12) }, key, bin.subarray(12)));
-    const hl = new DataView(plain.buffer).getUint32(0, true), list = JSON.parse(new TextDecoder().decode(plain.subarray(4, 4 + hl))), at = 4 + hl;
-    const cache = await caches.open(CACHE), base = new URL('app/', location.href).href;
-    await Promise.all(list.map(f => cache.put(base + f.p, new Response(plain.slice(at + f.o, at + f.o + f.l), { headers: { 'Content-Type': f.t } }))));
+    const list = JSON.parse(new TextDecoder().decode(await open(key, await grab('files/m.bin', 60))));
+    const cache = await caches.open(CACHE), base = new URL('app/', location.href).href, core = list.f.filter(f => f.c);
+    for (let i = 0; i < core.length; i++) {
+      msg('getting your garden ready\u2026 ' + Math.round(i / core.length * 100) + '%');
+      const f = core[i]; if (await cache.match(base + f.p)) continue;
+      await cache.put(base + f.p, new Response(await open(key, await grab('files/' + f.n + '.bin', 90)), { headers: { 'Content-Type': f.t } }));
+    }
+    await put('list', list);
     for (const k of await caches.keys()) if (k.startsWith('gg-') && k !== CACHE) await caches.delete(k);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   };
-  const ready = navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready);
+  const withTime = (p, secs, t) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(t)), secs * 1000))]);
+  const ready = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { r.update().catch(() => {}); return navigator.serviceWorker.ready; });
   (async () => {
-    await ready;
-    if (await caches.has(CACHE)) return app();
-    const k = await getKey();
+    try { await withTime(ready, 20, 'x'); } catch (e) { fail('the garden couldn\u2019t start. close the page and open it again.'); return; }
+    const list = await get('list');
+    if (list && list.v === VER && await caches.has(CACHE)) return app();
+    const k = await get('key');
     if (k) { msg('opening\u2026'); try { await unlock(k); return app(); } catch (e) { msg(''); } }
     $('pw').focus();
   })();
   $('f').onsubmit = async e => {
     e.preventDefault(); const pw = $('pw').value; if (!norm(pw)) return;
-    $('go').disabled = true; msg('checking\u2026');
+    $('go').disabled = true; msg('checking the password\u2026');
     try {
-      const key = await derive(pw); await ready;
-      try { await unlock(key); } catch (err) { if (err && err.name === 'OperationError') { msg('that password didn\u2019t work. check the words and try again.'); $('go').disabled = false; return; } throw err; }
-      await putKey(key); msg('opening\u2026'); app();
-    } catch (err) { msg('something went wrong: ' + (err && err.message || err)); $('go').disabled = false; }
+      const key = await derive(pw);
+      await withTime(ready, 20, 'the garden couldn\u2019t start. close the page and open it again.');
+      try { await unlock(key); } catch (err) { if (err && err.name === 'OperationError') { fail('that password didn\u2019t work. check it and try again.'); return; } throw err; }
+      await put('key', key); msg('opening\u2026'); app();
+    } catch (err) { fail((err && err.message) || 'something went wrong. try again.'); }
   };
 })();
 </script>
